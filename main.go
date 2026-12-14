@@ -10,6 +10,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
+	"github.com/cert-manager/cert-manager/pkg/acme/webhook"
 	"github.com/cert-manager/cert-manager/pkg/acme/webhook/apis/acme/v1alpha1"
 	"github.com/cert-manager/cert-manager/pkg/acme/webhook/cmd"
 	logf "github.com/cert-manager/cert-manager/pkg/logs"
@@ -45,8 +46,9 @@ func main() {
 
 // customDNSProviderSolver implements the provider-specific logic needed to
 // 'present' an ACME challenge TXT record for your own DNS provider.
-// To do so, it must implement the `github.com/cert-manager/cert-manager/pkg/acme/webhook.Solver`
-// interface.
+//
+// It must implement the [webhook.Solver] interface:
+// https://pkg.go.dev/github.com/cert-manager/cert-manager/pkg/acme/webhook#Solver
 type customDNSProviderSolver struct {
 	// If a Kubernetes 'clientset' is needed, you must:
 	// 1. uncomment the additional `client` field in this structure below
@@ -57,6 +59,8 @@ type customDNSProviderSolver struct {
 	client  *kubernetes.Clientset
 	freedns *freedns.FreeDNS
 }
+
+var _ webhook.Solver = (*customDNSProviderSolver)(nil)
 
 // customDNSProviderConfig is a structure that is used to decode into when
 // solving a DNS01 challenge.

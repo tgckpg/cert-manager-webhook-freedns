@@ -1,7 +1,6 @@
 package main
 
 import (
-	"os"
 	"testing"
 
 	acmetest "github.com/cert-manager/cert-manager/test/acme"

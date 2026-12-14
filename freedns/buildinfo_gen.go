@@ -1,6 +1,6 @@
 package freedns
 
 const (
-	IMAGE_TAG   = "2026.05.21.01"
-	Timestamp   = "20260521.170618"
+	IMAGE_TAG   = "2026.12.15.01"
+	Timestamp   = "20261214.164536"
 )
