@@ -1,12 +1,18 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	extapi "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 
@@ -20,6 +26,8 @@ import (
 var GroupName = os.Getenv("GROUP_NAME")
 var UserName = os.Getenv("FREEDNS_USERNAME")
 var Password = os.Getenv("FREEDNS_PASSWORD")
+var CookieSecretName = os.Getenv("FREEDNS_COOKIE_SECRET_NAME")
+var Namespace = os.Getenv("POD_NAMESPACE")
 
 var logger = logf.Log.WithName("freedns")
 
@@ -32,6 +40,9 @@ func main() {
 	}
 	if Password == "" {
 		panic("FREEDNS_PASSWORD must be specified")
+	}
+	if CookieSecretName == "" || Namespace == "" {
+		panic("FREEDNS_COOKIE_SECRET_NAME and POD_NAMESPACE must be specified")
 	}
 
 	// This will register our custom DNS provider with the webhook serving
@@ -50,14 +61,8 @@ func main() {
 // It must implement the [webhook.Solver] interface:
 // https://pkg.go.dev/github.com/cert-manager/cert-manager/pkg/acme/webhook#Solver
 type customDNSProviderSolver struct {
-	// If a Kubernetes 'clientset' is needed, you must:
-	// 1. uncomment the additional `client` field in this structure below
-	// 2. uncomment the "k8s.io/client-go/kubernetes" import at the top of the file
-	// 3. uncomment the relevant code in the Initialize method below
-	// 4. ensure your webhook's service account has the required RBAC role
-	//    assigned to it for interacting with the Kubernetes APIs you need.
-	client  *kubernetes.Clientset
-	freedns *freedns.FreeDNS
+	client kubernetes.Interface
+	mu     sync.Mutex // Avoid simultaneous logins in this webhook instance.
 }
 
 var _ webhook.Solver = (*customDNSProviderSolver)(nil)
@@ -103,32 +108,14 @@ func (c *customDNSProviderSolver) Name() string {
 // cert-manager itself will later perform a self check to ensure that the
 // solver has correctly configured the DNS provider.
 func (c *customDNSProviderSolver) Present(ch *v1alpha1.ChallengeRequest) error {
-	dnsObj := freedns.FreeDNS{
-		Logger: logger,
-	}
-	err := dnsObj.Login(UserName, Password)
-	if err != nil {
-		return err
-	}
-
 	domainName := freedns.GetDomainFromZone(ch.ResolvedZone)
-	err = dnsObj.SelectDomain(domainName)
-	if err != nil {
-		return err
-	}
-
 	_zone := strings.TrimRight(ch.ResolvedFQDN, ".")
 	_zone = strings.TrimSuffix(_zone, domainName)
 	_zone = strings.TrimRight(_zone, ".")
 	_key := "\"" + ch.Key + "\""
-
-	err = dnsObj.AddRecord("TXT", _zone, _key, false, "")
-	if err != nil {
-		return err
-	}
-
-	c.freedns = &dnsObj
-	return nil
+	return c.withSession(domainName, func(dnsObj *freedns.FreeDNS) error {
+		return dnsObj.AddRecord("TXT", _zone, _key, false, "")
+	})
 }
 
 // CleanUp should delete the relevant TXT record from the DNS provider console.
@@ -138,27 +125,89 @@ func (c *customDNSProviderSolver) Present(ch *v1alpha1.ChallengeRequest) error {
 // This is in order to facilitate multiple DNS validations for the same domain
 // concurrently.
 func (c *customDNSProviderSolver) CleanUp(ch *v1alpha1.ChallengeRequest) error {
-
-	if c.freedns.AuthCookie == nil {
-		return nil
-	}
-
-	dnsObj := c.freedns
-
 	_addr := strings.TrimRight(ch.ResolvedFQDN, ".")
 	_key := "\"" + ch.Key + "\""
-	_id, err := c.freedns.FindRecord(_addr, "TXT", _key)
-
-	logger.V(logf.InfoLevel).Info(fmt.Sprintf("(id=%s) TXT Record: %s %s", _id, _addr, _key))
-
-	if _id != "" {
-		err = c.freedns.DeleteRecord(_id)
+	return c.withSession(freedns.GetDomainFromZone(ch.ResolvedZone), func(dnsObj *freedns.FreeDNS) error {
+		id, err := dnsObj.FindRecord(_addr, "TXT", _key)
+		if errors.Is(err, freedns.ErrRecordNotFound) {
+			return nil // A repeated cleanup has nothing left to remove.
+		}
 		if err != nil {
 			return err
 		}
+		logger.V(logf.InfoLevel).Info(fmt.Sprintf("(id=%s) TXT Record: %s %s", id, _addr, _key))
+		if id == "" {
+			return nil
+		}
+		return dnsObj.DeleteRecord(id)
+	})
+}
+
+// withSession reads the shared cookie on each request. The required domain lookup
+// also checks whether FreeDNS still accepts it, without an extra validation call.
+func (c *customDNSProviderSolver) withSession(domain string, operation func(*freedns.FreeDNS) error) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.client == nil {
+		return errors.New("Kubernetes client is not initialized")
+	}
+	secret, err := c.client.CoreV1().Secrets(Namespace).Get(context.Background(), CookieSecretName, metav1.GetOptions{})
+	if err != nil {
+		return fmt.Errorf("read FreeDNS cookie Secret: %w", err)
+	}
+	dnsObj := &freedns.FreeDNS{Logger: logger}
+	if value := string(secret.Data["dns_cookie"]); value != "" {
+		dnsObj.AuthCookie = &http.Cookie{Name: "dns_cookie", Value: value}
 	}
 
-	return dnsObj.Logout()
+	if dnsObj.AuthCookie != nil {
+		err = dnsObj.SelectDomain(domain)
+		if err != nil && !errors.Is(err, freedns.ErrCookieExpired) {
+			return err
+		}
+	}
+	if dnsObj.AuthCookie == nil || errors.Is(err, freedns.ErrCookieExpired) {
+		if err := c.loginAndSave(dnsObj); err != nil {
+			return err
+		}
+		if err := dnsObj.SelectDomain(domain); err != nil {
+			return err
+		}
+	}
+	if err := operation(dnsObj); errors.Is(err, freedns.ErrCookieExpired) {
+		// The cookie can expire between the domain lookup and the DNS operation.
+		// Retry only an explicit authentication failure, at most once.
+		if err := c.loginAndSave(dnsObj); err != nil {
+			return err
+		}
+		if err := dnsObj.SelectDomain(domain); err != nil {
+			return err
+		}
+		return operation(dnsObj)
+	} else {
+		return err
+	}
+}
+
+func (c *customDNSProviderSolver) loginAndSave(dnsObj *freedns.FreeDNS) error {
+	if err := dnsObj.Login(UserName, Password); err != nil {
+		return err
+	}
+	return c.saveCookie(dnsObj.AuthCookie.Value)
+}
+
+func (c *customDNSProviderSolver) saveCookie(value string) error {
+	// Patch only this key; the API leaves the other Secret data alone.
+	patch, err := json.Marshal(map[string]any{"data": map[string][]byte{"dns_cookie": []byte(value)}})
+	if err != nil {
+		return err
+	}
+	_, err = c.client.CoreV1().Secrets(Namespace).Patch(context.Background(), CookieSecretName, types.MergePatchType, patch, metav1.PatchOptions{})
+	if err != nil {
+		return fmt.Errorf("save FreeDNS cookie to Secret: %w", err)
+	}
+	return nil
 }
 
 // Initialize will be called when the webhook first starts.
@@ -171,9 +220,6 @@ func (c *customDNSProviderSolver) CleanUp(ch *v1alpha1.ChallengeRequest) error {
 // The stopCh can be used to handle early termination of the webhook, in cases
 // where a SIGTERM or similar signal is sent to the webhook process.
 func (c *customDNSProviderSolver) Initialize(kubeClientConfig *rest.Config, stopCh <-chan struct{}) error {
-	///// UNCOMMENT THE BELOW CODE TO MAKE A KUBERNETES CLIENTSET AVAILABLE TO
-	///// YOUR CUSTOM DNS PROVIDER
-
 	cl, err := kubernetes.NewForConfig(kubeClientConfig)
 	if err != nil {
 		return err
@@ -182,7 +228,6 @@ func (c *customDNSProviderSolver) Initialize(kubeClientConfig *rest.Config, stop
 
 	logger.V(logf.InfoLevel).Info("FreeDNS webhook starting", "build", freedns.Timestamp, "tag", freedns.IMAGE_TAG)
 
-	///// END OF CODE TO MAKE KUBERNETES CLIENTSET AVAILABLE
 	return nil
 }
 

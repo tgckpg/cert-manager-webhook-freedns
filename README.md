@@ -42,10 +42,27 @@ Normally if you haven't changed anything, the default namespace should be
 `cert-manager`. It should be within the same namespace for the webhook when
 you do `helm install webhook -n cert-manager`.
 
+The webhook saves the `dns_cookie` returned by FreeDNS in its chart-managed
+`<release>-freedns-webhook-auth` Secret (the exact prefix depends on the Helm
+release name). It reads that Secret for each challenge and logs in only if the
+cookie is absent or FreeDNS rejects it. Cleanup no longer logs out, so the
+session can be reused after a pod restart. The webhook's namespaced Role can
+only get and patch this one Secret. Keep `replicaCount: 1` to avoid separate
+pods logging in concurrently and invalidating one another's sessions.
+
+Helm uses `lookup` to carry the current cookie into an upgrade. Run Helm
+upgrades against the live cluster; offline-rendered manifests cannot read the
+existing cookie and may clear it, causing one new login on the next challenge.
+
 Additionally, the following names can be customized
 * acme.freedns.afraid.org
 
 ### UPDATE
+## 2026-12-17
+- Merged the latest upstream changes.
+- Reuses the saved dns_cookie to reduce login attempts and avoid triggering FreeDNS’s firewall.
+- Default images are now pinned by SHA-256 digest.
+
 ## 2026-05-21
 - Merged the latest upstream changes.
 - Added `SOCKS5_PROXY` support to work around FreeDNS IP-based blocking.

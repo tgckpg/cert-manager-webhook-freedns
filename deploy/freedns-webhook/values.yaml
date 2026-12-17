@@ -9,14 +9,15 @@
 # inform cert-manager of where to send ChallengePayload resources in order to
 # solve the DNS01 challenge.
 groupName: acme.freedns.afraid.org
+replicaCount: 1
 
 certManager:
   namespace: cert-manager
   serviceAccountName: cert-manager
 
 image:
-  repository: ghcr.io/tgckpg/cert-manager-webhook-freedns
-  tag: 2026.12.15.01
+  repository: "ghcr.io/tgckpg/cert-manager-webhook-freedns@sha256"
+  tag: "920550a12d04f27fc49ac129816706e989ad8cf8332c9a32337ebe0c1639d4d9"
   pullPolicy: IfNotPresent
 
 nameOverride: ""
@@ -27,6 +28,9 @@ service:
   port: 443
 
 freedns:
+  # Only support socks5
+  proxy:
+
   auth:
     FREEDNS_USERNAME:
     FREEDNS_PASSWORD:

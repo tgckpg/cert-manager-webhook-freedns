@@ -29,12 +29,29 @@ spec:
             - --v=2
             - --tls-cert-file=/tls/tls.crt
             - --tls-private-key-file=/tls/tls.key
-          envFrom:
-            - secretRef:
-                name: {{ include "freedns-webhook.fullname" . }}-auth
           env:
+            - name: FREEDNS_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "freedns-webhook.fullname" . }}-auth
+                  key: FREEDNS_USERNAME
+            - name: FREEDNS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "freedns-webhook.fullname" . }}-auth
+                  key: FREEDNS_PASSWORD
+            - name: FREEDNS_COOKIE_SECRET_NAME
+              value: {{ printf "%s-auth" (include "freedns-webhook.fullname" .) | quote }}
+            - name: POD_NAMESPACE
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.namespace
             - name: GROUP_NAME
               value: {{ .Values.groupName | quote }}
+          {{- if .Values.freedns.proxy }}
+            - name: SOCKS5_PROXY
+              value: {{ .Values.freedns.proxy | quote }}
+          {{- end }}
           ports:
             - name: https
               containerPort: 443

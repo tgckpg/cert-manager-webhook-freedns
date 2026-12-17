@@ -46,6 +46,9 @@ const URI_SUBDOMAIN_EDIT = "https://freedns.afraid.org/subdomain/edit.php?data_i
 const URI_LOGOUT = "https://freedns.afraid.org/logout/"
 const URI_DELETE_RECORD = "https://freedns.afraid.org/subdomain/delete2.php?data_id[]=%s&submit=delete%%20selected"
 
+var ErrCookieExpired = errors.New("dns_cookie expired")
+var ErrRecordNotFound = errors.New("No such record")
+
 func GetDomainFromZone(Zone string) string {
 	_segs := strings.Split(strings.TrimSuffix(Zone, "."), ".")
 	_segs = _segs[len(_segs)-2:]
@@ -158,15 +161,18 @@ func (dnsObj *FreeDNS) Login(Username string, Password string) error {
 	if strings.Contains(respString, "Invalid UserID/Pass") {
 		return errors.New("Invalid UserID/Pass")
 	}
-
-	for _, cookie := range resp.Cookies() {
-		if cookie.Name == "dns_cookie" {
-			dnsObj.AuthCookie = cookie
-			dnsObj.LoggedOut = false
-		}
+	if resp.StatusCode >= http.StatusBadRequest {
+		return fmt.Errorf("FreeDNS login returned HTTP %d", resp.StatusCode)
 	}
 
-	return nil
+	for _, cookie := range resp.Cookies() {
+		if cookie.Name == "dns_cookie" && cookie.Value != "" {
+			dnsObj.AuthCookie = cookie
+			dnsObj.LoggedOut = false
+			return nil
+		}
+	}
+	return errors.New("FreeDNS login did not return dns_cookie")
 }
 
 func (dnsObj *FreeDNS) Logout() error {
@@ -194,7 +200,10 @@ func (dnsObj *FreeDNS) SelectDomain(DomainName string) error {
 	}
 
 	if resp.StatusCode == 302 {
-		return errors.New("dns_cookie maybe expired")
+		return ErrCookieExpired
+	}
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("FreeDNS domain lookup returned HTTP %d", resp.StatusCode)
 	}
 
 	htmlTokens := html.NewTokenizer(strings.NewReader(respStr))
@@ -332,7 +341,7 @@ func (dnsObj *FreeDNS) AddRecord(RecordType string, Subdomain string, Address st
 
 	if strings.HasPrefix(_Location.Path, "/zc.php") {
 		dnsObj.Logger.V(logf.DebugLevel).Info("Error on AddRecord: Cookie expired")
-		return errors.New("dns_cookie maybe expired")
+		return ErrCookieExpired
 	}
 
 	return nil
@@ -357,7 +366,7 @@ func (dnsObj *FreeDNS) DeleteRecord(RecordId string) error {
 	}
 
 	if strings.HasPrefix(_Location.Path, "/zc.php") {
-		return errors.New("dns_cookie maybe expired")
+		return ErrCookieExpired
 	}
 
 	return nil
@@ -374,7 +383,10 @@ func (dnsObj *FreeDNS) FindRecord(Subdomain string, RecordType string, Address s
 	}
 
 	if resp.StatusCode == 302 {
-		return "", errors.New("dns_cookie maybe expired")
+		return "", ErrCookieExpired
+	}
+	if resp.StatusCode != http.StatusOK {
+		return "", fmt.Errorf("FreeDNS record lookup returned HTTP %d", resp.StatusCode)
 	}
 
 	var DeepSearchCandidates []string
@@ -455,5 +467,5 @@ loop:
 		}
 	}
 
-	return "", errors.New("No such record")
+	return "", ErrRecordNotFound
 }
