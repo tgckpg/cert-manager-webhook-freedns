@@ -17,7 +17,7 @@ certManager:
 
 image:
   repository: "ghcr.io/tgckpg/cert-manager-webhook-freedns@sha256"
-  tag: "920550a12d04f27fc49ac129816706e989ad8cf8332c9a32337ebe0c1639d4d9"
+  tag: "f4c788f7834da6420c5f5a6f854d9bc78586f43be92d76f3643fc5c42e2898da"
   pullPolicy: IfNotPresent
 
 nameOverride: ""
