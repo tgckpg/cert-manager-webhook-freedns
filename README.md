@@ -60,8 +60,10 @@ Additionally, the following names can be customized
 ### UPDATE
 ## 2026-12-17
 - Merged the latest upstream changes.
-- Reuses the saved dns_cookie to reduce login attempts and avoid triggering FreeDNS’s firewall.
+- Reuses the saved dns_cookie to reduce login attempts and avoid triggering FreeDNS's firewall.
 - Default images are now pinned by SHA-256 digest.
+- Due to FreeDNS's new policy. We've re-introduced the permissions to read and write the secret since
+  we need to save the `dns_cookie` to reduce the number of logins. (`rbac.yaml:L43`)
 
 ## 2026-05-21
 - Merged the latest upstream changes.
